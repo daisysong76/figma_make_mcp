@@ -15,4 +15,7 @@ test-results/
 *.local
 /.idea/
 /.vscode/
+figma-plugin/dist/
+storageState.json
+
 

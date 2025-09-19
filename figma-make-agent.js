@@ -1,5 +1,7 @@
 import { chromium } from 'playwright';
 import fs from 'fs/promises';
+import { encrypt, decrypt } from './lib/crypto.js';
+import { logger } from './lib/logging.js';
 
 class RealFigmaMakeAgent {
   constructor() {
@@ -15,22 +17,9 @@ class RealFigmaMakeAgent {
   }
 
   async start(password) {
-    console.log('🚀 Starting Real Figma Make Agent...');
-    console.log('👤 Account:', this.credentials.email);
-    console.log('🏢 Team ID:', this.teamId);
+    logger.info('agent.start', { email: this.credentials.email, teamId: this.teamId });
 
-    this.browser = await chromium.launch({
-      headless: false,
-      slowMo: 500,
-    });
-
-    this.context = await this.browser.newContext({
-      userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      viewport: { width: 1366, height: 820 },
-    });
-
-    this.page = await this.context.newPage();
+    await this.openBrowser({ headless: false });
 
     try {
       await this.authenticate(password);
@@ -38,13 +27,44 @@ class RealFigmaMakeAgent {
       await this.findMakeFeatures();
       return true;
     } catch (error) {
-      console.error('❌ Setup failed:', error.message);
+      logger.error('agent.start.failed', { error: error?.message });
       return false;
     }
   }
 
+  async fileExists(path) {
+    try {
+      await fs.access(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async openBrowser({ headless = false, storageStatePath } = {}) {
+    if (this.browser) {
+      return; // already open
+    }
+    this.browser = await chromium.launch({ headless, slowMo: headless ? 0 : 500 });
+    const contextOptions = {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      viewport: { width: 1366, height: 820 },
+    };
+    if (storageStatePath && (await this.fileExists(storageStatePath))) {
+      contextOptions.storageState = storageStatePath;
+    }
+    this.context = await this.browser.newContext(contextOptions);
+    this.page = await this.context.newPage();
+  }
+
+  async saveStorageState(storageStatePath) {
+    if (!this.context) throw new Error('Context not initialized');
+    await this.context.storageState({ path: storageStatePath });
+  }
+
   async authenticate(password) {
-    console.log('🔑 Authenticating with Figma...');
+    logger.info('agent.auth');
     try {
       await this.page.goto('https://www.figma.com/login');
       await this.page.waitForLoadState('networkidle');
@@ -60,24 +80,23 @@ class RealFigmaMakeAgent {
         { timeout: 30000 },
       );
 
-      console.log('✅ Successfully logged in');
-      console.log('📍 Current URL:', this.page.url());
+      logger.info('agent.auth.ok', { url: await this.page.url() });
     } catch (error) {
-      console.error('❌ Authentication failed:', error.message);
+      logger.error('agent.auth.failed', { error: error?.message });
       throw error;
     }
   }
 
   async navigateToTeam() {
-    console.log('🏢 Navigating to your team workspace...');
+    logger.info('agent.navigate.team');
     const teamUrl = `https://www.figma.com/files/team/${this.teamId}/recents-and-sharing?fuid=${this.userId}`;
     try {
       await this.page.goto(teamUrl);
       await this.page.waitForLoadState('networkidle');
-      console.log('✅ In team workspace');
+      logger.info('agent.navigate.team.ok');
       await this.page.screenshot({ path: 'figma-team-workspace.png' });
     } catch (error) {
-      console.log('⚠️ Direct team URL failed, trying navigation...');
+      logger.warn('agent.navigate.team.fallback');
       await this.findTeamInInterface();
     }
   }
@@ -91,13 +110,13 @@ class RealFigmaMakeAgent {
   }
 
   async findMakeFeatures() {
-    console.log('🔍 Looking for Figma Make features...');
+    logger.info('agent.findMake.start');
     const makeSelectors = ['text="Make"', 'button:has-text("Make")', '[data-testid*="make"]', 'a[href*="make"]'];
     for (const selector of makeSelectors) {
       try {
         const makeElement = this.page.locator(selector).first();
         if (await makeElement.isVisible({ timeout: 3000 })) {
-          console.log('🎯 Found Make feature:', selector);
+          logger.info('agent.findMake.found', { selector });
           await makeElement.click();
           await this.page.waitForTimeout(3000);
           await this.documentMakeInterface();
@@ -105,7 +124,7 @@ class RealFigmaMakeAgent {
         }
       } catch (_) {}
     }
-    console.log('📄 Creating new file to access Make features...');
+    logger.info('agent.findMake.createNewFile');
     await this.createNewFileForMake();
   }
 
@@ -120,7 +139,7 @@ class RealFigmaMakeAgent {
       for (const selector of newFileSelectors) {
         const newFileBtn = this.page.locator(selector).first();
         if (await newFileBtn.isVisible({ timeout: 3000 })) {
-          console.log('📄 Creating new file...');
+          logger.info('agent.createNewFile.click');
           await newFileBtn.click();
           await this.page.waitForTimeout(5000);
           await this.findMakeInDesignMode();
@@ -136,7 +155,7 @@ class RealFigmaMakeAgent {
   }
 
   async findMakeInDesignMode() {
-    console.log('🎨 Looking for Make features in design mode...');
+    logger.info('agent.findMake.designMode');
     await this.page.screenshot({ path: 'figma-design-mode.png' });
     const aiSelectors = [
       'button[title*="AI"]',
@@ -154,7 +173,7 @@ class RealFigmaMakeAgent {
       try {
         const element = this.page.locator(selector).first();
         if (await element.isVisible({ timeout: 2000 })) {
-          console.log('🎯 Found AI/Make element:', selector);
+          logger.info('agent.findMake.designMode.found', { selector });
           await element.click();
           await this.page.waitForTimeout(2000);
           await this.documentMakeInterface();
@@ -162,7 +181,7 @@ class RealFigmaMakeAgent {
         }
       } catch (_) {}
     }
-    console.log('🖱️ Trying right-click context menu...');
+    logger.info('agent.findMake.contextMenu');
     await this.tryContextMenu();
     await this.tryMainMenu();
     await this.tryKeyboardShortcuts();
@@ -176,14 +195,14 @@ class RealFigmaMakeAgent {
         await this.page.waitForTimeout(1000);
         const contextMenuAI = this.page.locator('text="AI", text="Make", text="Generate"').first();
         if (await contextMenuAI.isVisible({ timeout: 2000 })) {
-          console.log('🎯 Found Make in context menu');
+          logger.info('agent.findMake.contextMenu.found');
           await contextMenuAI.click();
           await this.documentMakeInterface();
           return;
         }
       }
     } catch (_) {
-      console.log('Context menu search failed');
+      logger.warn('agent.findMake.contextMenu.failed');
     }
   }
 
@@ -206,20 +225,20 @@ class RealFigmaMakeAgent {
         }
       }
     } catch (_) {
-      console.log('Main menu search failed');
+      logger.warn('agent.findMake.mainMenu.failed');
     }
   }
 
   async tryKeyboardShortcuts() {
-    console.log('⌨️ Trying keyboard shortcuts for AI features...');
+    logger.info('agent.findMake.shortcuts');
     const shortcuts = ['Control+Shift+A', 'Control+Alt+A', 'Control+M', 'Control+Shift+M', 'Alt+A'];
     for (const shortcut of shortcuts) {
-      console.log('Trying shortcut:', shortcut);
+      logger.info('agent.findMake.shortcut.try', { shortcut });
       await this.page.keyboard.press(shortcut);
       await this.page.waitForTimeout(2000);
       const modal = this.page.locator('[role="dialog"], .modal, [data-testid*="modal"]').first();
       if (await modal.isVisible({ timeout: 1000 })) {
-        console.log('🎯 Shortcut opened interface:', shortcut);
+        logger.info('agent.findMake.shortcut.opened', { shortcut });
         await this.documentMakeInterface();
         return;
       }
@@ -227,7 +246,7 @@ class RealFigmaMakeAgent {
   }
 
   async documentMakeInterface() {
-    console.log('📋 Documenting Make interface...');
+    logger.info('agent.document.start');
     await this.page.screenshot({ path: 'figma-make-interface-found.png', fullPage: true });
     const promptSelectors = [
       'textarea[placeholder*="describe"]',
@@ -253,7 +272,7 @@ class RealFigmaMakeAgent {
               placeholder?.toLowerCase().includes('what'))
           ) {
             foundElements.push({ selector, placeholder, element: 'input', value });
-            console.log('📝 Found prompt input:', { selector, placeholder });
+            logger.info('agent.document.prompt', { selector, placeholder });
           }
         }
       } catch (_) {}
@@ -272,7 +291,7 @@ class RealFigmaMakeAgent {
         if (await button.isVisible({ timeout: 1000 })) {
           const text = await button.textContent();
           foundElements.push({ selector, text, element: 'button' });
-          console.log('🔘 Found action button:', { selector, text });
+          logger.info('agent.document.button', { selector, text });
         }
       } catch (_) {}
     }
@@ -284,19 +303,19 @@ class RealFigmaMakeAgent {
       screenshot: 'figma-make-interface-found.png',
     };
     await fs.writeFile('figma-make-real-findings.json', JSON.stringify(findings, null, 2));
-    console.log('💾 Saved interface findings to figma-make-real-findings.json');
+    logger.info('agent.document.saved');
     return foundElements;
   }
 
   async createDesign(prompt) {
-    console.log('🎨 Creating design with prompt:', prompt);
+    logger.info('agent.create.start');
     try {
       let findings;
       try {
         const findingsData = await fs.readFile('figma-make-real-findings.json', 'utf8');
         findings = JSON.parse(findingsData);
       } catch (_) {
-        console.log('No previous findings found, discovering interface...');
+        logger.warn('agent.create.noFindings');
         findings = { elements: await this.documentMakeInterface() };
       }
       const promptInput = findings.elements.find(
@@ -305,29 +324,29 @@ class RealFigmaMakeAgent {
       if (!promptInput) {
         throw new Error('Could not find prompt input field');
       }
-      console.log('📝 Filling prompt:', promptInput.selector);
+      logger.info('agent.create.fill', { selector: promptInput.selector });
       await this.page.locator(promptInput.selector).fill(prompt);
       const generateButton = findings.elements.find(
         (el) => el.element === 'button' && (el.text?.toLowerCase().includes('generate') || el.text?.toLowerCase().includes('create')),
       );
       if (generateButton) {
-        console.log('🚀 Clicking generate button:', generateButton.selector);
+        logger.info('agent.create.click', { selector: generateButton.selector });
         await this.page.locator(generateButton.selector).click();
         await this.waitForGeneration();
         return { success: true, prompt };
       }
-      console.log('⌨️ Trying Enter key to submit');
+      logger.info('agent.create.enter');
       await this.page.keyboard.press('Enter');
       await this.waitForGeneration();
       return { success: true, prompt };
     } catch (error) {
-      console.error('❌ Design creation failed:', error.message);
+      logger.error('agent.create.failed', { error: error?.message });
       throw error;
     }
   }
 
   async waitForGeneration() {
-    console.log('⏳ Waiting for AI generation...');
+    logger.info('agent.wait.start');
     const loadingSelectors = [
       '[data-testid*="loading"]',
       '.loading',
@@ -340,15 +359,15 @@ class RealFigmaMakeAgent {
     for (const selector of loadingSelectors) {
       try {
         await this.page.waitForSelector(selector, { timeout: 5000 });
-        console.log('📊 Generation started...');
+        logger.info('agent.wait.loading');
         foundLoading = true;
         await this.page.waitForSelector(selector, { state: 'hidden', timeout: 60000 });
-        console.log('✅ Generation completed');
+        logger.info('agent.wait.done');
         break;
       } catch (_) {}
     }
     if (!foundLoading) {
-      console.log('⏰ No loading indicator found, waiting fixed time...');
+      logger.warn('agent.wait.fallback');
       await this.page.waitForTimeout(10000);
     }
     await this.page.screenshot({ path: 'figma-make-result.png' });

@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Figma Make Bridge</title>
+    <style>
+      body { font: 12px/1.4 -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif; margin: 12px; }
+      textarea { width: 100%; height: 160px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+      button { margin-top: 8px; }
+      .row { display: flex; gap: 8px; margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <h3>Figma Make Bridge</h3>
+    <p>Paste Design Plan JSON and stage frames. After running Make manually, export a summary.</p>
+    <textarea id="plan" placeholder='{"screens":[{"name":"Home","width":1440,"height":1024}]}'></textarea>
+    <div class="row">
+      <button id="stage">Stage Plan</button>
+      <button id="export">Export Summary</button>
+    </div>
+    <pre id="out"></pre>
+    <script>
+      const out = document.getElementById('out');
+      const planEl = document.getElementById('plan');
+      document.getElementById('stage').onclick = () => {
+        try {
+          const plan = JSON.parse(planEl.value || '{}');
+          parent.postMessage({ pluginMessage: { type: 'stage-plan', plan } }, '*');
+          out.textContent = 'Staging...';
+        } catch (e) {
+          out.textContent = 'Invalid JSON: ' + e;
+        }
+      };
+      document.getElementById('export').onclick = () => {
+        parent.postMessage({ pluginMessage: { type: 'export-summary' } }, '*');
+        out.textContent = 'Exporting...';
+      };
+      onmessage = (event) => {
+        const msg = event.data.pluginMessage || {};
+        if (msg.type === 'stage-result') {
+          out.textContent = msg.ok ? ('Staged ' + msg.count + ' frame(s).') : ('Error: ' + msg.error);
+        }
+        if (msg.type === 'export-result') {
+          out.textContent = msg.ok ? JSON.stringify(msg.summary, null, 2) : ('Error: ' + msg.error);
+        }
+      };
+    </script>
+  </body>
+</html>
